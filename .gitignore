@@ -38,3 +38,6 @@ _test/_*/
 tests/_*/
 *.log
 docs/*.png
+
+# 截图用的临时页面
+web/_shot_*.html
