@@ -214,10 +214,76 @@
   }
 
   /* ---------------- 初始化 ---------------- */
+  /* ---------------- 找不到的文件 ----------------
+     载入存档或换电脑后，原图可能不在（盘没插、目录改名）。
+     后端只标记 status='missing'，不删记录；这里给个提示条让用户决定。 */
+  const MISS = { timer: 0, hidden: false };
+
+  async function missCheck() {
+    try {
+      const r = await api('/api/missing/status');
+      const bar = $('#missingBar');
+      if (!bar) return;
+      const bad = Number(r.count || 0);
+      if (r.running) {
+        bar.hidden = false;
+        $('#missingText').textContent =
+          `正在核对文件是否还在… ${Number(r.checked || 0).toLocaleString()}/${Number(r.total || 0).toLocaleString()}`;
+        $('#missingShow').hidden = true;
+        $('#missingDrop').hidden = true;
+        $('#missingRestore').hidden = true;
+        return;
+      }
+      if (!bad || MISS.hidden) { bar.hidden = true; return; }
+      bar.hidden = false;
+      $('#missingText').textContent = `有 ${bad.toLocaleString()} 个文件当前找不到（记录还留着）`;
+      $('#missingShow').hidden = false;
+      $('#missingDrop').hidden = false;
+      $('#missingRestore').hidden = false;
+    } catch (_) { /* 忽略 */ }
+  }
+
+  function bindMissing() {
+    const bar = $('#missingBar');
+    if (!bar || bar.dataset.bound) return;
+    bar.dataset.bound = '1';
+    $('#missingHide').onclick = () => { MISS.hidden = true; bar.hidden = true; };
+    $('#missingShow').onclick = async () => {
+      const r = await api('/api/missing/list');
+      const items = r.items || [];
+      const rows = items.slice(0, 80).map((it) =>
+        `<div class="mp-info-row"><span class="v" title="${esc(it.path)}">${esc(it.path)}</span></div>`).join("");
+      await askButtons('找不到的文件', `<div class="missing-list">${rows || '（没有）'}</div>
+        <div class="muted">共 ${fmtInt(items.length)} 个。可能是盘没插、目录改名，或者文件被移走了。</div>`,
+        [{ key: 'ok', label: '知道了', cls: 'primary' }]);
+    };
+    $('#missingDrop').onclick = async () => {
+      const ok = await askConfirm('清理这些记录',
+        '会把“找不到”的记录从索引里删掉（<b>磁盘上的文件不会被删</b>）。' +
+        '<br><span class="muted">如果只是盘没插，建议先别清理。</span>', '清理', true);
+      if (!ok) return;
+      const r = await api('/api/missing/drop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      toast(`已清理 ${fmtInt(r.removed)} 条记录`, 'ok', 3200);
+      MISS.hidden = true;
+      await loadGroups();
+      missCheck();
+    };
+    $('#missingRestore').onclick = async () => {
+      const r = await api('/api/missing/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      toast(`已恢复 ${fmtInt(r.restored)} 条记录`, 'ok', 3200);
+      MISS.hidden = true;
+      await loadGroups();
+      missCheck();
+    };
+    if (!MISS.timer) MISS.timer = setInterval(missCheck, 4000);
+  }
+
   async function init() {
     // 界面语言：先翻译静态文案，再初始化各页（动态内容由 MutationObserver 跟上）
     if (window.I18N && window.I18N.start) { try { window.I18N.start(); } catch (_) {} }
     bindPathCopy();
+    bindMissing();
+    missCheck();
     window.addEventListener("pd:lang", () => {
       try {
         renderStats();
@@ -2001,6 +2067,7 @@
           await loadGroups();
         }
         if (M.tab !== 'image') { await mLoadRoots(); await mLoadGroups(); }
+        missCheck();
       } catch (err) { toast('载入失败：' + esc(err.message), 'err'); }
       return;
     }

@@ -200,6 +200,79 @@ class Store:
                 self._conn.commit()
             return len(gone)
 
+    def scan_missing(self, progress=None, chunk: int = 4000) -> dict:
+        """只**标记**找不到的文件（status='missing'），不删记录。
+
+        载入存档后跑：盘没插、目录改名、文件被挪走都能发现，
+        但记录和哈希都留着，盘插回来还能一键恢复。
+        """
+        with self._lock:
+            total = self._conn.execute(
+                "SELECT COUNT(*) FROM images WHERE status IN ('ok','missing')").fetchone()[0]
+        missing, present, done, last = [], 0, 0, 0
+        while True:
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT id, path, status FROM images WHERE status IN ('ok','missing') "
+                    "AND id>? ORDER BY id LIMIT ?", (last, chunk)).fetchall()
+            if not rows:
+                break
+            for r in rows:
+                last = r["id"]
+                exists = False
+                try:
+                    exists = os.path.exists(r["path"])
+                except OSError:
+                    exists = False
+                if exists:
+                    present += 1
+                    if r["status"] == "missing":
+                        missing.append((-1, r["id"]))
+                else:
+                    missing.append((1, r["id"]))
+            done += len(rows)
+            if progress:
+                progress(done, total)
+        gone = [i for flag, i in missing if flag == 1]
+        back = [i for flag, i in missing if flag == -1]
+        with self._lock:
+            if gone:
+                self._conn.executemany("UPDATE images SET status='missing' WHERE id=?",
+                                       [(i,) for i in gone])
+            if back:
+                self._conn.executemany("UPDATE images SET status='ok' WHERE id=?",
+                                       [(i,) for i in back])
+            self._conn.commit()
+        return {"checked": done, "missing": len(gone), "restored": len(back),
+                "present": present}
+
+    def list_missing(self, limit: int = 500) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, path, root, name, size, mtime FROM images "
+                "WHERE status='missing' ORDER BY size DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def drop_missing(self) -> int:
+        """把标记为 missing 的记录删掉（用户确认后调用）。"""
+        with self._lock:
+            n = self._conn.execute("SELECT COUNT(*) FROM images WHERE status='missing'").fetchone()[0]
+            self._conn.execute("DELETE FROM images WHERE status='missing'")
+            self._conn.commit()
+        return int(n)
+
+    def restore_missing(self) -> int:
+        """把 missing 标记改回 ok（盘插回来了）。"""
+        with self._lock:
+            cur = self._conn.execute("UPDATE images SET status='ok' WHERE status='missing'")
+            self._conn.commit()
+            return int(cur.rowcount or 0)
+
+    def stats_missing(self) -> int:
+        with self._lock:
+            return int(self._conn.execute(
+                "SELECT COUNT(*) FROM images WHERE status='missing'").fetchone()[0])
+
     def prune_missing_files(self, chunk: int = 2000, progress=None) -> int:
         """全库校验：把磁盘上已经不存在的文件从索引里删掉。
 
@@ -508,7 +581,25 @@ class Store:
             ).fetchall()
             return [dict(r) for r in rows]
 
-    def replace_all(self, images: list[dict], roots: list[dict]):
+    def dump_patches(self) -> tuple[bytes, int]:
+        """按 dump_images 同样的顺序（ORDER BY id）导出 256 字节灰度指纹。
+
+        返回 (bytes, 条数)；没有指纹的张数按 256 个 0 占位，保证和图片一一对齐。
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT patch FROM images WHERE status='ok' ORDER BY id").fetchall()
+        out = bytearray(256 * len(rows))
+        n = 0
+        for i, r in enumerate(rows):
+            b = r[0]
+            if b is not None and len(b) == 256:
+                out[i * 256:(i + 1) * 256] = b
+                n += 1
+        return bytes(out), n
+
+    def replace_all(self, images: list[dict], roots: list[dict],
+                    patches: bytes | None = None):
         """整库替换（载入存档）。
 
         6.8 万行一次性写进去，慢在"每行都要更新 3 个索引 + 每次提交都记 WAL"。
@@ -536,10 +627,20 @@ class Store:
                 self._conn.execute("DELETE FROM roots")
                 for start in range(0, len(images), batch):
                     chunk = images[start:start + batch]
+                    rows = []
+                    for j, r in enumerate(chunk):
+                        vals = [(r.get(c) if c != "pix"
+                                 else r.get("pix") or (r.get("w", 0) * r.get("h", 0)))
+                                for c in cols]
+                        if patches:
+                            off = (start + j) * 256
+                            blob = patches[off:off + 256]
+                            if len(blob) == 256 and any(blob):
+                                vals[cols.index("patch")] = blob
+                        rows.append(vals + [now])
                     self._conn.executemany(
                         f"INSERT INTO images ({','.join(cols)}, status, added) VALUES ({ph}, 'ok', ?)",
-                        [[(r.get(c) if c != "pix" else r.get("pix") or (r.get("w", 0) * r.get("h", 0)))
-                          for c in cols] + [now] for r in chunk],
+                        rows,
                     )
                 self._conn.executemany(
                     "INSERT INTO roots(path, recursive, added, last_scan, status) VALUES(?,?,?,?,?)",

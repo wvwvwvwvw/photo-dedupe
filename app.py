@@ -2029,8 +2029,9 @@ class App:
         src = rec["path"]
         if not os.path.exists(src):
             return None
-        # 文件名带路径校验码 + 修改时间：存档载入后 id 会重排，也不会用错缓存
-        tag = (f"{rec['id']}_{zlib.crc32(src.encode('utf-8', 'ignore')) & 0xFFFFFFFF:x}_"
+        # 缓存名只用「路径校验码 + 修改时间」，不掺 id：
+        # 存档载入 / 重新扫描后 id 会重排，但同一个文件照样命中，缩略图不用重生成。
+        tag = (f"{zlib.crc32(src.encode('utf-8', 'ignore')) & 0xFFFFFFFF:08x}_"
                f"{int(float(rec.get('mtime') or 0))}")
         out = os.path.join(target_dir, f"{tag}_{max_px}.jpg")
         try:
@@ -2056,7 +2057,22 @@ class App:
 
     def thumb(self, img_id: int, w: int) -> str | None:
         w = max(64, min(int(w), 1024))
-        return self._cache_image(self.store.get(img_id), self.thumb_dir, w, 80)
+        rec = self.store.get(img_id)
+        out = self._cache_image(rec, self.thumb_dir, w, 80)
+        if out is None and rec:
+            # 原图不在了（盘没插 / 被移走）也要给人看一眼：找同名缓存
+            out = self._cached_only(rec, self.thumb_dir, w)
+        return out
+
+    def _cached_only(self, rec: dict, target_dir: str, max_px: int) -> str | None:
+        """只查缓存、不读原图（文件缺失时的兜底）。"""
+        src = rec.get("path") or ""
+        if not src:
+            return None
+        tag = (f"{zlib.crc32(src.encode('utf-8', 'ignore')) & 0xFFFFFFFF:08x}_"
+               f"{int(float(rec.get('mtime') or 0))}")
+        out = os.path.join(target_dir, f"{tag}_{max_px}.jpg")
+        return out if os.path.exists(out) else None
 
     def preview(self, img_id: int, max_px: int) -> str | None:
         max_px = max(320, min(int(max_px), 4096))
@@ -2088,7 +2104,13 @@ class App:
             return {"ok": False, "error": "存档不存在或已损坏"}
         t_read = time.time() - t0
         images = payload.get("images") or []
-        self.store.replace_all(images, payload.get("roots") or [])
+        patches = b""
+        try:
+            if payload.get("patches"):
+                patches = archive.read_patches(self.archive_dir(), aid, scope)
+        except Exception:
+            patches = b""
+        self.store.replace_all(images, payload.get("roots") or [], patches=patches or None)
         t_write = time.time() - t0 - t_read
         try:
             self.media.replace_all(payload.get("media") or {})
@@ -2108,7 +2130,12 @@ class App:
                   "settings": payload.get("settings") or {}, "images": total,
                   "missing": 0, "elapsed_ms": int((time.time() - t0) * 1000),
                   "read_ms": int(t_read * 1000), "write_ms": int(t_write * 1000),
-                  "verifying": False, "pruned": False}
+                  "verifying": False, "pruned": False,
+                  "patches": len(patches) // 256 if patches else 0}
+        # 后台核一遍文件在不在：只标记 missing，不删记录（盘没插回来也能恢复）
+        threading.Thread(target=self._check_missing_quiet, daemon=True,
+                         name="missing-check").start()
+
         # 后台预热：载入完先按当前阈值算一遍分组并缓存住，
         # 这样界面随后请求 /api/groups 时直接命中（4 秒 → 0.05 秒）。
         try:
@@ -2126,6 +2153,49 @@ class App:
             self.store.bump_rev()
             result.update(images=total - missing, missing=missing, pruned=True)
         return result
+
+    _missing = {"running": False, "checked": 0, "total": 0,
+                "missing": 0, "restored": 0, "at": 0.0}
+
+    def _check_missing_quiet(self):
+        """后台 stat 一遍，标记找不到的文件。慢磁盘/网络盘也不会卡界面。"""
+        try:
+            self._missing.update(running=True, checked=0, missing=0, restored=0)
+            def prog(done, total):
+                self._missing["checked"] = int(done)
+                self._missing["total"] = int(total)
+            res = self.store.scan_missing(progress=prog)
+            self._missing.update(running=False, at=time.time(),
+                                 checked=res.get("checked", 0),
+                                 missing=res.get("missing", 0),
+                                 restored=res.get("restored", 0))
+            if res.get("missing"):
+                print(f"  [校验] {res['missing']:,} 个文件当前找不到（已标记，未删除）", flush=True)
+                self.invalidate()
+                self.store.bump_rev()
+        except Exception as exc:                       # noqa: BLE001
+            self._missing["running"] = False
+            print(f"  [校验] 失败：{exc}", flush=True)
+
+    def missing_status(self) -> dict:
+        """当前有多少文件找不到 + 检查进度。"""
+        return {"ok": True, **self._missing,
+                "count": self.store.stats_missing()}
+
+    def missing_list(self) -> dict:
+        return {"ok": True, "items": self.store.list_missing()}
+
+    def missing_drop(self) -> dict:
+        n = self.store.drop_missing()
+        self.invalidate()
+        self.store.bump_rev()
+        return {"ok": True, "removed": n}
+
+    def missing_restore(self) -> dict:
+        n = self.store.restore_missing()
+        self.invalidate()
+        self.store.bump_rev()
+        return {"ok": True, "restored": n}
 
     def _warm_groups(self, threshold: int):
         """后台把分组算好写进缓存（载入存档后用）。
@@ -2597,6 +2667,14 @@ class Handler(BaseHTTPRequestHandler):
                 content=q.get("content", "1") != "0"))
         if path == "/api/media/text":
             return self._json(APP.media_text(int(q.get("id", 0)), int(q.get("limit", 6000))))
+        if path == "/api/missing/status":
+            return self._json(APP.missing_status())
+        if path == "/api/missing/list":
+            return self._json(APP.missing_list())
+        if path == "/api/missing/drop":
+            return self._json(APP.missing_drop())
+        if path == "/api/missing/restore":
+            return self._json(APP.missing_restore())
         if path == "/api/media/info":
             return self._json(APP.media_info(int(q.get("id", 0))))
         if path == "/api/media/thumb":

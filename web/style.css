@@ -1898,3 +1898,19 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   cursor: copy;
   min-width: 0;
 }
+
+/* 载入/校验后发现文件找不到时的提示条 */
+.missing-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 8px 12px;
+  border: 1px solid rgba(227, 182, 91, .45);
+  border-radius: var(--radius-sm);
+  background: rgba(227, 182, 91, .1);
+  color: #e7c37a;
+  font-size: 12.5px;
+}
+.missing-bar .mini { padding: 2px 8px; font-size: 11.5px; }
+.missing-bar .icon.close { margin-left: auto; }

@@ -65,6 +65,25 @@ def _media_counts(payload: dict) -> dict:
     return counts
 
 
+EXTRACT_PATCH = 256          # 16×16 灰度指纹，每张固定 256 字节
+
+
+def patch_path(adir: str, aid: str, scope: str = "image") -> str:
+    """存档的指纹侧车文件路径（可能不存在）。"""
+    return os.path.join(scope_dir(adir, scope), aid + ".patch")
+
+
+def read_patches(adir: str, aid: str, scope: str = "image") -> bytes:
+    """读指纹侧车；没有/坏了就返回空，调用方退回"按需补算"。"""
+    p = patch_path(adir, aid, scope)
+    try:
+        if os.path.exists(p):
+            return open(p, "rb").read()
+    except OSError:
+        pass
+    return b""
+
+
 def _meta(payload: dict, size: int) -> dict:
     return {
         "id": payload["id"],
@@ -136,6 +155,20 @@ def save(store, adir: str, name: str, settings: dict, aid: str | None = None,
     else:
         payload["roots"] = store.dump_roots()
         payload["images"] = store.dump_images()
+        # 灰度指纹是二进制（16×16 = 256 字节/张），不塞 JSON，
+        # 写成同名 .patch 侧车文件：载入时直接灌回数据库，
+        # 不用再花几分钟重新补算，分组结果一载入就是准的。
+        try:
+            payload["patch_bytes"] = EXTRACT_PATCH  # 每张固定 256 字节
+            blob_p, n_p = store.dump_patches()
+            if n_p:
+                pp = os.path.join(d, aid + ".patch")
+                with open(pp + ".tmp", "wb") as f:
+                    f.write(blob_p)
+                os.replace(pp + ".tmp", pp)
+                payload["patches"] = n_p
+        except Exception:
+            pass
     path = os.path.join(d, aid + ".json")
     tmp = path + ".tmp"
     try:

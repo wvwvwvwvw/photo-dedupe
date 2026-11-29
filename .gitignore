@@ -41,3 +41,6 @@ docs/*.png
 
 # 截图用的临时页面
 web/_shot_*.html
+
+# 同步记录（每天只推一次）
+.last_sync.json

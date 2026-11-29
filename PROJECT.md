@@ -158,6 +158,12 @@ invalidate() + 预热线程    后台先算 fast 再算 standard
   载入 6.8 万张后组数从 6501 掉到 ~540；现在只对"两边都有指纹且相关系数 <0.96"的边做否决，
   缺指纹一律放行，补算完自然收敛
 * 保存：`json.dumps` 一次性成串再写盘（比 `json.dump` 逐段写快 3 倍，1.4s → 0.5s）
+* 存档 = `xxx.json`（索引）+ `xxx.patch`（灰度指纹，256B/张，`store.dump_patches()`）；
+  载入时 `replace_all(..., patches=...)` 直接写进 `patch` 列，省掉几万张的重算
+* 缩略图缓存键 = `crc32(路径)_mtime_宽度`（不含 id）→ 存档载入、重扫都不失效
+* 缺失文件：`store.scan_missing()` 只把 `status` 改成 `missing`（可恢复），
+  `drop_missing()` / `restore_missing()` 由界面按钮决定；`/api/missing/*` 提供状态与列表
+* 同步：`_tools/publish.py` 用 `.last_sync.json` 限制"每天只推一次"（`--force` 破例）
 * `_cluster_events` 单飞（Event 版）：预热线程先到就先算，界面请求等它的结果；
   以前两边各算一遍，2×5 秒
 * 载入后首屏先用 `recall=fast` 出列表（0.3~0.8s），再后台按用户档位重算
