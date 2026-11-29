@@ -2695,16 +2695,58 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"ok": False, "error": "not found"}, 404)
 
 
-def free_port(start: int) -> int:
+def _can_bind(host: str, port: int) -> bool:
+    """能不能在这个端口上监听。
+
+    WinError 10013 = 端口在系统保留段里（Hyper-V / WSL / Docker 会把
+    8700~9300 这类区间整段占掉），这种端口 bind 会直接抛 PermissionError。
+    """
     import socket
-    for p in range(start, start + 40):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            try:
-                s.bind(("127.0.0.1", p))
-                return p
-            except OSError:
-                continue
-    return start
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        try:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind((host, port))
+            return True
+        except OSError:
+            return False
+
+
+# 8765 附近被 Hyper-V 占掉时的备用端口：避开了 Windows 常见的保留段
+FALLBACK_PORTS = (18765, 18766, 28765, 38765, 32200, 41200)
+
+
+def free_port(start: int, host: str = "127.0.0.1") -> int:
+    """找一个能监听的端口：先看传进来的，再试固定备用端口，最后让系统分配。"""
+    if _can_bind(host, start):
+        return start
+    for p in range(start + 1, start + 60):
+        if _can_bind(host, p):
+            return p
+    for p in FALLBACK_PORTS:
+        if _can_bind(host, p):
+            return p
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind((host, 0))
+        return int(s.getsockname()[1])
+
+
+def bind_server(host: str, port: int, handler, tries: int = 12):
+    """起 HTTP 服务；端口被占用或被系统保留时自动换下一个，不会直接崩掉。"""
+    last = None
+    for _ in range(tries):
+        try:
+            httpd = ThreadingHTTPServer((host, port), handler)
+            httpd.daemon_threads = True
+            return httpd, port
+        except OSError as exc:
+            last = exc
+            nxt = free_port(port + 1, host)
+            if nxt == port:
+                break
+            print(f"  端口 {port} 不可用（{getattr(exc, 'winerror', '') or exc}），换 {nxt} …")
+            port = nxt
+    raise SystemExit(f"没有可用端口：{last}")
 
 
 def detect_gpu() -> dict:
@@ -2927,6 +2969,13 @@ def run_selfcheck(as_json: bool = False) -> int:
     print(f"  数据目录    : {DATA}")
     writable = os.access(BASE, os.W_OK)
     print(f"  目录可写    : {'是' if writable else '否 —— 请把程序放到可写的位置'}")
+    # 端口：8765 常被 Hyper-V / WSL 的保留段占掉，这里先说清楚
+    if _can_bind("127.0.0.1", 8765):
+        print("  默认端口    : 8765 可用")
+    else:
+        alt = free_port(8766)
+        print(f"  默认端口    : 8765 被系统占用/保留（Hyper-V、WSL、Docker 常见）"
+              f"→ 启动时自动改用 {alt}")
     ok = writable and all(_has(m) for m in ("PIL", "numpy"))
     print("-" * 62)
     print("  结论：" + ("✅ 可以直接运行" if ok else "❌ 环境不完整，请运行「安装环境.bat」"))
@@ -2985,18 +3034,21 @@ def main():
             save_settings(APP.settings)
     threading.Thread(target=pipeline.probe_async, daemon=True, name="gpu-probe").start()
 
-    port = free_port(args.port)
-    httpd = ThreadingHTTPServer((args.host, port), Handler)
-    httpd.daemon_threads = True
+    port = free_port(args.port, args.host)
+    httpd, port = bind_server(args.host, port, Handler)
     url = f"http://{args.host}:{port}"
 
     print("=" * 60)
     print(f"  {APP_NAME} v{VERSION}  已启动")
     print(f"  打开浏览器访问： {url}")
+    if port != args.port:
+        print(f"  说明：默认端口 {args.port} 被系统占用或保留（Hyper-V / WSL 常见），"
+              f"已自动改用 {port}")
+        print(f"        下次想固定用这个端口：启动.bat 改 --port {port}，或用 http://127.0.0.1:{port} 收藏")
     print(f"  数据目录： {args.data}")
     print(f"  计算引擎： {args.engine}（首次扫描时初始化，GPU 优先）")
     print("  关闭窗口或按 Ctrl+C 结束")
-    print("=" * 60)
+    print("=" * 60, flush=True)
 
     if not args.no_browser:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()

@@ -158,6 +158,7 @@ untime\python.exe app.py --selfcheck      # 加速能力应显示 GPU（DirectML
 | --- | --- |
 | 双击 `启动.bat` 闪一下就没了 | 在 cmd 里跑 `runtime\python.exe app.py` 看报错；多半是端口被占用（会自动换）或目录不可写 |
 | 浏览器打不开 127.0.0.1:8765 | 看黑窗口里的实际端口；`--port` 可指定 |
+| 启动即报 `WinError 10013` | 端口在系统保留段里（Hyper-V/WSL/Docker）。新版会自动换端口；也可 `netsh int ipv4 set dynamicport tcp start=49152 num=16384`（管理员） |
 | `目录可写: 否` | 换到有写权限的目录 |
 | 视频页 500 / 点视频只有文件名 | 服务端是旧代码，重启程序 |
 | RAR 解不开 | 装 WinRAR 或完整版 7-Zip（自带 7za 不支持 RAR） |
