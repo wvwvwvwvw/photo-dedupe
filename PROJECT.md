@@ -68,6 +68,20 @@ media\
 
 ---
 
+### 二·补、磁盘类型感知的 I/O 策略
+
+* `dedupe/storage.py`：`Get-Partition → Get-Disk/Get-PhysicalDisk`（用 `-EncodedCommand`
+  传脚本，免去多层引号转义），把盘符映射成 hdd / ssd / unknown；USB 且型号不像 SSD 的
+  按机械盘处理。进程内缓存，一次查询约 0.5 秒
+* `hashing._read_once()`：整张读进内存（>64MB 退回流式），用
+  `CreateFileW(FILE_FLAG_SEQUENTIAL_SCAN)` + `msvcrt.open_osfhandle` 打开；
+  解码走 `io.BytesIO`、摘要走 `digest_bytes()` —— **一张图只读一遍**
+  （实测读取量 3.70 MB/张 → 3.21 MB/张，并少一次 open + 一次寻道）
+* `scanner._run()`：每个根目录的文件按路径排序后再分批；size/mtime 作为 `hints`
+  传给引擎，省掉一次 `os.stat`
+* `App._launch()`：按磁盘类型换线程数/批大小 —— SATA HDD 用 4/16、USB 移动硬盘用 2/8
+  （实测 12 线程 55 张/秒、4 线程 60 张/秒、2 线程 45 张/秒）
+
 ## 三、图片查重
 
 ### 3.1 单图分析（`hashing.analyze_image`）
