@@ -431,6 +431,33 @@ def read_text(path: str) -> tuple[str, str]:
 
 
 # ---------------------------------------------------------------- 入口
+_AUTHOR_RE = re.compile(r"(?:作\s*者|著\s*者|作\s*者[:：]|著[:：])\s*[:：]?\s*([^\s/|，,。\r\n]{1,24})")
+
+
+def guess_author(text: str) -> str:
+    """正文前 800 字里找「作者：xxx」这类标记，找不到返回空。"""
+    if not text:
+        return ""
+    m = _AUTHOR_RE.search(text[:800])
+    if not m:
+        return ""
+    name = m.group(1).strip(" ：:·-—")
+    return name if name and len(name) <= 24 else ""
+
+
+def guess_title(path: str, text: str) -> str:
+    """优先用正文第一行当书名（很多小说文件名叫 1.txt 之类）。"""
+    stem = os.path.splitext(os.path.basename(path))[0]
+    if text:
+        for line in text.splitlines()[:6]:
+            line = line.strip()
+            if 2 <= len(line) <= 60 and not re.search(r"(第.{1,6}[章节卷回]|作者|著者)", line):
+                return line
+            if re.search(r"第.{1,6}[章节卷回]", line):
+                break
+    return stem
+
+
 def analyze(path: str) -> dict:
     try:
         size = os.path.getsize(path)
@@ -446,6 +473,8 @@ def analyze(path: str) -> dict:
         "words": int(words),
         "text_bytes": len(text.encode("utf-8")) if text else 0,
         "enc": src,
+        "author": guess_author(text),
+        "title": guess_title(path, text),
         "name_norm": normalize_name(path),
         "size": size,
         "sig": sig,

@@ -39,6 +39,8 @@ def analyze(path: str, frames: int = config.VIDEO_FRAMES) -> dict:
         "w": int(pr.get("width") or 0),
         "h": int(pr.get("height") or 0),
         "vcodec": pr.get("vcodec") or "",
+        "bitrate": int(pr.get("bitrate") or 0),
+        "fps": float(pr.get("fps") or 0),
         "acodec": pr.get("acodec") or "",
         "has_audio": bool(pr.get("has_audio")),
         "frames": int(emb.shape[0]),

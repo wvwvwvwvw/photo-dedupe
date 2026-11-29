@@ -207,6 +207,7 @@
   async function init() {
     // 界面语言：先翻译静态文案，再初始化各页（动态内容由 MutationObserver 跟上）
     if (window.I18N && window.I18N.start) { try { window.I18N.start(); } catch (_) {} }
+    bindPathCopy();
     window.addEventListener("pd:lang", () => {
       try {
         renderStats();
@@ -2288,17 +2289,39 @@
     } catch (e) { toast("读取结果失败：" + esc(e.message), "err"); }
   }
 
-  function mRowMeta(row) {
+  /** 一行里能塞下的关键参数（完整信息在预览弹窗里） */
+  function mRowChips(row) {
     const m = row.meta || {};
+    const out = [];
     if (M.tab === "novel") {
-      const chap = row.chap ? `（对比 ${row.chap.b} 章）` : "";
-      return `${m.chapters || 0} 章${chap} · ${fmtInt(m.words || 0)} 字 · ${fmtBytes(row.size)}`;
+      if (m.chapters) out.push(`${m.chapters} 章`);
+      if (m.words) out.push(`${fmtInt(m.words)} 字`);
+      if (m.encoding) out.push(String(m.encoding).toUpperCase());
+      if (m.author) out.push(`作者：${m.author}`);
+      if (row.chap && row.chap.b) out.push(`对比 ${row.chap.b} 章`);
+    } else if (M.tab === "audio") {
+      if (row.dur_txt) out.push(row.dur_txt);
+      if (m.codec) out.push(String(m.codec).toUpperCase());
+      if (m.bitrate) out.push(`${m.bitrate} kbps`);
+      if (m.sr) out.push(`${(m.sr / 1000).toFixed(1)} kHz`);
+      if (m.channels) out.push({ 1: "单声道", 2: "立体声" }[m.channels] || `${m.channels} 声道`);
+      if (m.from_video) out.push("视频音轨");
+    } else {
+      if (row.w && row.h) out.push(`${row.w}×${row.h}`);
+      if (row.dur_txt) out.push(row.dur_txt);
+      if (m.vcodec) out.push(String(m.vcodec).toUpperCase());
+      if (m.acodec) out.push(`音轨 ${String(m.acodec).toUpperCase()}`);
+      else if (m.has_audio === false) out.push("无音轨");
+      if (m.bitrate) out.push(`${m.bitrate} kbps`);
+      if (m.fps) out.push(`${Number(m.fps).toFixed(2)} fps`);
     }
-    if (M.tab === "audio") {
-      const tag = m.from_video ? "（视频音轨）" : "";
-      return `${row.dur_txt || ""} · ${m.bitrate || 0} kbps · ${fmtBytes(row.size)}${tag}`;
-    }
-    return `${row.w}×${row.h} · ${row.dur_txt || ""} · ${fmtBytes(row.size)}`;
+    out.push(fmtBytes(row.size));
+    if (row.mtime_txt) out.push(row.mtime_txt);
+    return out.filter(Boolean);
+  }
+
+  function mRowMeta(row) {
+    return mRowChips(row).join(" · ");
   }
 
   function mRowHtml(row, groupNo, isRep) {
@@ -2339,7 +2362,8 @@
       ${thumb}
       <div class="m-main">
         <div class="m-name" title="${esc(row.path)}">${esc(row.name)}${isRep ? '<span class="m-tag">建议保留</span>' : ""}${tag}</div>
-        <div class="m-meta" title="${esc(row.path)}">${esc(mRowMeta(row))}</div>
+        <div class="m-chips">${mRowChips(row).map((t) => `<span class="m-chip">${esc(t)}</span>`).join("")}</div>
+        <div class="m-path" title="${esc(row.path)}" data-copy="${esc(row.path)}"><span class="m-path-ico">📁</span><span class="m-path-txt">${esc(row.dir || row.path)}</span></div>
       </div>
       <div class="m-sim">${esc(simTxt)}</div>
       ${M.tab === "novel" ? `<button class="m-pv" data-pv="${row.id}" title="预览正文">👁</button>` : ""}
@@ -2642,6 +2666,7 @@
     missing.hidden = true;
     v.onerror = null;
     a.onerror = null;
+    mpLoadInfo(id);
 
     if (isImgFile) {
       v.hidden = true; a.hidden = true;
@@ -2715,6 +2740,67 @@
 
     $("#mpPrev").disabled = MP.idx <= 0;
     $("#mpNext").disabled = MP.idx >= MP.ids.length - 1;
+  }
+
+  /** 点列表里的路径直接复制 */
+  function bindPathCopy() {
+    if (bindPathCopy.done) return;
+    bindPathCopy.done = true;
+    document.addEventListener("click", (e) => {
+      const el = e.target.closest(".m-path");
+      if (!el) return;
+      const p = el.dataset.copy || el.textContent || "";
+      navigator.clipboard?.writeText(p).then(() => toast("已复制路径", "ok", 1600)).catch(() => {});
+    });
+    const tog = $("#mpInfoToggle");
+    if (tog) {
+      tog.onclick = () => {
+        const rows = $("#mpInfoRows");
+        const line = $("#mpInfoPathLine");
+        const open = rows.hidden;
+        rows.hidden = !open;
+        line.hidden = !open;
+        tog.textContent = open ? "收起" : "展开";
+      };
+    }
+    const btn = $("#mpInfoPath");
+    if (btn) {
+      btn.onclick = () => {
+        const p = $("#mpInfoPathLine")?.textContent || $("#mpFoot")?.textContent || "";
+        navigator.clipboard?.writeText(p).then(() => toast("已复制路径", "ok", 1600)).catch(() => {});
+      };
+    }
+  }
+
+  async function mpLoadInfo(id) {
+    const box = $("#mpInfo");
+    const brief = $("#mpInfoBrief");
+    const rows = $("#mpInfoRows");
+    const line = $("#mpInfoPathLine");
+    if (!box || !rows) return;
+    box.hidden = false;
+    brief.textContent = "读取中…";
+    rows.hidden = true;
+    line.hidden = true;
+    $("#mpInfoToggle").textContent = "展开";
+    try {
+      const r = await api(`/api/media/info?id=${id}`);
+      if (MP.ids[MP.idx] !== id || !box) return;         // 期间切了别的文件
+      if (!r.ok) { box.hidden = true; return; }
+      const pair = (r.info || []).map((it) => `${it.k} ${it.v}`);
+      brief.textContent = pair.join(" · ") + ` · ${r.size_txt || ""}`
+        + (r.mtime_txt ? ` · ${r.mtime_txt}` : "");
+      rows.innerHTML = (r.info || []).map((it) => `
+        <div class="mp-info-row"><span class="k">${esc(it.k)}</span><span class="v" title="${esc(it.v)}">${esc(it.v)}</span></div>`).join("")
+        + `<div class="mp-info-row"><span class="k">大小</span><span class="v">${esc(r.size_txt || "")}</span></div>`
+        + (r.mtime_txt ? `<div class="mp-info-row"><span class="k">修改时间</span><span class="v">${esc(r.mtime_txt)}</span></div>` : "")
+        + `<div class="mp-info-row"><span class="k">状态</span><span class="v">${r.exists ? "文件存在" : "⚠ 文件不存在"}</span></div>`;
+      line.textContent = (r.path || "") + (r.probe_error ? `（探测失败：${r.probe_error}）` : "");
+      box.dataset.id = String(id);
+    } catch (_) {
+      brief.textContent = "";
+      box.hidden = true;
+    }
   }
 
   function mpStep(delta) {
@@ -4315,4 +4401,3 @@
   }
   init();
 })();
-

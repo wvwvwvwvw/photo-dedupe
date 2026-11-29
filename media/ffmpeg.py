@@ -22,6 +22,7 @@ _STREAM_RE = re.compile(r"Stream #(\d+):(\d+)(?:\[[^\]]*\])?(?:\([^)]*\))?:\s*(V
 _RES_RE = re.compile(r"(\d{2,5})x(\d{2,5})")
 _KBPS_RE = re.compile(r"(\d+)\s*kb/s")
 _HZ_RE = re.compile(r"(\d+)\s*Hz")
+_FPS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*fps")
 _BITRATE_RE = re.compile(r"bitrate:\s*(\d+)\s*kb/s")
 
 # 封面图/附加图片流不是正片
@@ -71,6 +72,7 @@ def probe(path: str) -> dict:
     err = p.stderr.decode("utf-8", errors="replace")
 
     info = {"duration": 0.0, "width": 0, "height": 0, "vcodec": "", "acodec": "",
+            "fps": 0.0,
             "has_video": False, "has_audio": False, "vstream": 0, "astream": 0,
             "abitrate": 0, "asr": 0, "channels": 0, "bitrate": 0}
 
@@ -99,6 +101,12 @@ def probe(path: str) -> dict:
     if videos:
         idx, codec, tail, line = videos[0]
         info.update(has_video=True, vstream=idx, vcodec=codec)
+        mf = _FPS_RE.search(line)
+        if mf:
+            try:
+                info["fps"] = float(mf.group(1))
+            except Exception:
+                pass
         mr = _RES_RE.search(line)
         if mr:
             info["width"], info["height"] = int(mr.group(1)), int(mr.group(2))

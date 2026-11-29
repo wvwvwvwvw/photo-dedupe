@@ -1125,13 +1125,94 @@ class App:
         meta = it.get("meta") or {}
         return {
             "id": it["id"], "path": it["path"], "root": it.get("root", ""),
+            "dir": os.path.dirname(it["path"]) if it.get("path") else "",
             "name": it["name"], "size": it.get("size", 0), "mtime": it.get("mtime", 0),
+            "mtime_txt": _fmt_mtime(it.get("mtime")),
             "dur": it.get("dur", 0),
             "dur_txt": meta.get("duration_txt") or "",
             "w": it.get("w", 0), "h": it.get("h", 0),
             "meta": meta, "sim": round(sim * 100, 1), "rep": is_rep,
             "has_thumb": bool(it.get("thumb")) if it.get("thumb") is not None else None,
         }
+
+    def media_info(self, mid: int) -> dict:
+        """单个媒体文件的完整信息（路径、大小、时间、容器/编码/码率/采样率…）。
+
+        列表里为了快只用扫描时存下的字段；这里按需现场探测一次，给预览弹窗用。
+        """
+        rec = self.media.get(int(mid)) if mid else None
+        if not rec:
+            return {"ok": False, "error": "条目不存在"}
+        path = rec.get("path") or ""
+        meta = rec.get("meta") or {}
+        out = {
+            "ok": True, "id": int(mid), "kind": rec.get("kind"),
+            "name": rec.get("name") or os.path.basename(path), "path": path,
+            "dir": os.path.dirname(path), "size": rec.get("size") or 0,
+            "size_txt": _fmt_size(rec.get("size") or 0),
+            "mtime_txt": _fmt_mtime(rec.get("mtime")),
+            "exists": bool(path) and os.path.isfile(path),
+            "dur_txt": meta.get("duration_txt") or "",
+            "dur": rec.get("dur") or 0,
+            "w": rec.get("w") or 0, "h": rec.get("h") or 0,
+            "meta": meta,
+        }
+        if out["kind"] == "novel":
+            rows = [("章节", f"{meta.get('chapters', 0)} 章"),
+                    ("字数", f"{int(meta.get('words') or 0):,} 字"),
+                    ("编码", meta.get("encoding") or ""),
+                    ("书名", meta.get("title") or ""),
+                    ("作者", meta.get("author") or "")]
+        elif out["kind"] == "audio":
+            rows = [("时长", out["dur_txt"]),
+                    ("音频编码", (meta.get("codec") or "").upper()),
+                    ("码率", f"{meta.get('bitrate', 0)} kbps" if meta.get("bitrate") else ""),
+                    ("采样率", f"{int(meta.get('sr') or 0) / 1000:.1f} kHz" if meta.get("sr") else ""),
+                    ("声道", {1: "单声道", 2: "立体声"}.get(int(meta.get("channels") or 0),
+                                                           f"{meta.get('channels')} 声道")
+                     if meta.get("channels") else "")]
+        else:
+            rows = [("分辨率", f"{out['w']}×{out['h']}" if out["w"] else ""),
+                    ("时长", out["dur_txt"]),
+                    ("视频编码", (meta.get("vcodec") or "").upper()),
+                    ("音频编码", (meta.get("acodec") or "无").upper()),
+                    ("码率", f"{meta.get('bitrate', 0)} kbps" if meta.get("bitrate") else ""),
+                    ("帧率", f"{meta.get('fps', 0):.2f} fps" if meta.get("fps") else "")]
+
+        # ffmpeg 能探测到就补全（视频/音频）；失败不影响其它信息
+        if out["exists"] and out["kind"] in ("video", "audio"):
+            try:
+                from media import ffmpeg as mff
+                pr = mff.probe(path)
+                out["probe"] = pr
+                if out["kind"] == "video":
+                    out["w"] = out["w"] or int(pr.get("width") or 0)
+                    out["h"] = out["h"] or int(pr.get("height") or 0)
+                    extra = {
+                        "分辨率": f"{out['w']}×{out['h']}" if out["w"] else "",
+                        "时长": out["dur_txt"] or mff.fmt_duration(pr.get("duration") or 0),
+                        "视频编码": (pr.get("vcodec") or meta.get("vcodec") or "").upper(),
+                        "音频编码": (pr.get("acodec") or meta.get("acodec") or "无").upper(),
+                        "码率": f"{pr.get('bitrate') or meta.get('bitrate') or 0} kbps"
+                                if (pr.get("bitrate") or meta.get("bitrate")) else "",
+                        "帧率": f"{pr.get('fps'):.2f} fps" if pr.get("fps") else "",
+                    }
+                else:
+                    extra = {
+                        "时长": out["dur_txt"] or mff.fmt_duration(pr.get("duration") or 0),
+                        "音频编码": (pr.get("acodec") or meta.get("codec") or "").upper(),
+                        "码率": f"{pr.get('abitrate') or meta.get('bitrate') or 0} kbps"
+                                if (pr.get("abitrate") or meta.get("bitrate")) else "",
+                        "采样率": f"{int(pr.get('asr') or 0) / 1000:.1f} kHz" if pr.get("asr") else "",
+                        "声道": {1: "单声道", 2: "立体声"}.get(int(pr.get("channels") or 0), "")
+                                if pr.get("channels") else "",
+                    }
+                rows = [(k, v or dict(rows).get(k, "")) for k, v in extra.items()] + [
+                    r for r in rows if r[0] not in extra]
+            except Exception as exc:                       # noqa: BLE001
+                out["probe_error"] = str(exc)[:120]
+        out["info"] = [{"k": k, "v": v} for k, v in rows if v and v not in ("无", "")]
+        return out
 
     def media_text(self, mid: int, limit: int = 6000) -> dict:
         """小说预览：读前面一段正文（不含广告行）。"""
@@ -2157,6 +2238,56 @@ MIME = {
 }
 
 
+def _fmt_size(n: float) -> str:
+    """1536 → '1.5 KB'，给接口和界面显示用。"""
+    n = float(n or 0)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return (f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}")
+        n /= 1024
+    return f"{n:.1f} TB"
+
+
+def _fmt_mtime(ts) -> str:
+    """unix 时间戳 → 本地 '2026-11-29 21:03'。"""
+    try:
+        ts = float(ts or 0)
+        if ts <= 0:
+            return ""
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+    except Exception:                                  # noqa: BLE001
+        return ""
+
+
+class QuietServer(ThreadingHTTPServer):
+    """浏览器断开连接（WinError 10054/10053）是家常便饭，别在窗口里刷一屏报错。
+
+    常见场景：页面跳转/刷新时浏览器把已建立的 TCP 连接直接 reset，或者视频拖进度条时
+    取消 Range 请求。socketserver 默认会 print 一整段 traceback，看着像程序崩了。
+    """
+
+    daemon_threads = True
+    allow_reuse_address = True
+    _quiet_codes = {10053, 10054, 10038, 10058, 22, 32, 104, 10060}
+
+    # 说明：这里刻意**不用** SO_EXCLUSIVEADDRUSE。用了之后关掉程序再立刻重开，
+    # 端口会因为 TIME_WAIT 被占住几十秒，程序又得换端口，体验更差。
+    # "开第二个副本别抢同一个端口"交给 free_port() 的 connect 探活来保证。
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        code = getattr(exc, "winerror", None)
+        if isinstance(exc, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
+            return
+        if code in self._quiet_codes:
+            return
+        text = str(exc or "")
+        if any(k in text for k in ("Connection reset", "aborted", "Broken pipe",
+                                   "10054", "10053", "An established connection")):
+            return
+        print(f"[{client_address[0]}] 处理请求出错：{type(exc).__name__}: {exc}")
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = f"PhotoDedupe/{VERSION}"
     protocol_version = "HTTP/1.1"
@@ -2428,6 +2559,8 @@ class Handler(BaseHTTPRequestHandler):
                 content=q.get("content", "1") != "0"))
         if path == "/api/media/text":
             return self._json(APP.media_text(int(q.get("id", 0)), int(q.get("limit", 6000))))
+        if path == "/api/media/info":
+            return self._json(APP.media_info(int(q.get("id", 0))))
         if path == "/api/media/thumb":
             data = APP.media_thumb_or_make(int(q.get("id", 0)))
             if not data:
@@ -2695,20 +2828,39 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"ok": False, "error": "not found"}, 404)
 
 
-def _can_bind(host: str, port: int) -> bool:
-    """能不能在这个端口上监听。
+def _port_listening(host: str, port: int) -> bool:
+    """已经有程序在这个端口上监听吗（连一下就知道）。"""
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(0.3)
+    try:
+        s.connect((host, port))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
 
-    WinError 10013 = 端口在系统保留段里（Hyper-V / WSL / Docker 会把
-    8700~9300 这类区间整段占掉），这种端口 bind 会直接抛 PermissionError。
+
+def _can_bind(host: str, port: int) -> bool:
+    """能不能独占这个端口。
+
+    两个坑：
+    * WinError 10013 = 端口在系统保留段里（Hyper-V / WSL / Docker 把 8700~9300 整段占掉）；
+    * Windows 上 SO_REUSEADDR 允许**抢绑**别人已经监听的端口，两个实例会同时"成功"，
+      请求却只进其中一个。所以先 connect 探活，再不带 REUSEADDR 地试绑。
     """
     import socket
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        try:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            s.bind((host, port))
-            return True
-        except OSError:
-            return False
+    if _port_listening(host, port):
+        return False
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind((host, port))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
 
 
 # 8765 附近被 Hyper-V 占掉时的备用端口：避开了 Windows 常见的保留段
@@ -2736,8 +2888,7 @@ def bind_server(host: str, port: int, handler, tries: int = 12):
     last = None
     for _ in range(tries):
         try:
-            httpd = ThreadingHTTPServer((host, port), handler)
-            httpd.daemon_threads = True
+            httpd = QuietServer((host, port), handler)
             return httpd, port
         except OSError as exc:
             last = exc

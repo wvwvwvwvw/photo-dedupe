@@ -1782,3 +1782,88 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   min-width: 56px;
 }
 .field.opt-row .chk { flex: none; }
+
+/* 媒体列表：路径行 + 参数标签 */
+.m-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin-top: 4px;
+}
+.m-chip {
+  font-size: 11px;
+  line-height: 1.5;
+  padding: 1px 7px;
+  border-radius: 99px;
+  border: 1px solid var(--line);
+  background: rgba(120, 150, 190, .08);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.m-path {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-3);
+  cursor: copy;
+  min-width: 0;
+}
+.m-path-ico { flex: none; font-size: 11px; }
+.m-path-txt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.m-path:hover { color: var(--text-2); }
+
+/* 预览弹窗里的文件信息 */
+.mp-info {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: #0b1017;
+  padding: 8px 10px;
+}
+.mp-info-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--text-2);
+  margin-bottom: 6px;
+}
+.mp-info-rows {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 4px 14px;
+}
+.mp-info-row {
+  display: flex;
+  gap: 6px;
+  font-size: 11.5px;
+  min-width: 0;
+}
+.mp-info-row .k { color: var(--text-3); flex: none; }
+.mp-info-row .v { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mp-info-path {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-3);
+  word-break: break-all;
+  user-select: text;
+}
+
+.mp-info-brief {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0 8px;
+  font-size: 11.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: ltr;
+}
+.mp-info { flex: none; }

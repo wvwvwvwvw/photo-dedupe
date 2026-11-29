@@ -101,7 +101,10 @@ def analyze_one(kind: str, path: str) -> dict:
             "sig": r["sig"], "aux": r["ph"], "aux2": None, "thumb": r["thumb"],
             "meta": {"duration": r["duration"], "duration_txt": r["duration_txt"],
                      "vcodec": r["vcodec"], "acodec": r["acodec"],
-                     "has_audio": r["has_audio"], "frames": r["frames"], "dim": r["dim"]},
+                     "has_audio": r["has_audio"], "frames": r["frames"], "dim": r["dim"],
+                     "bitrate": int(r.get("bitrate") or 0),
+                     "fps": float(r.get("fps") or 0),
+                     "w": int(r.get("w") or 0), "h": int(r.get("h") or 0)},
         })
     elif kind == "audio":
         pr = mffmpeg.probe(path)
@@ -123,6 +126,9 @@ def analyze_one(kind: str, path: str) -> dict:
             "sig": (int(r["sig"]).to_bytes(8, "little") if r.get("sig") else None),
             "aux": None, "aux2": None,
             "meta": {"chapters": r["chapters"], "words": r["words"], "enc": r["enc"],
+                     "encoding": (r.get("enc") or "").upper(),
+                     "title": r.get("title") or os.path.splitext(os.path.basename(path))[0],
+                     "author": r.get("author") or "",
                      "name_norm": r["name_norm"], "has_content": bool(r.get("sig")),
                      "garbled": bool(r.get("garbled"))},
         })

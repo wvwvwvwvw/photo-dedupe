@@ -169,6 +169,15 @@ dHash 校验：dhash ≤ 16 或 pHash ≤ 4
 
 ---
 
+### 五·补〇、媒体列表与文件信息
+
+* 列表行：`名称 + 参数标签 + 所在目录`，参数来自扫描时写进 `meta` 的字段（`_media_row` 直出）
+* 视频 meta：`w/h/vcodec/acodec/bitrate/fps/has_audio`
+* 音频 meta：`codec/bitrate/sr/channels/from_video`
+* 小说 meta：`chapters/words/encoding/title/author`（书名/作者从正文头部猜：`guess_title` / `guess_author`）
+* `GET /api/media/info?id=` 现场用 ffmpeg 再探测一次，补全老库缺的字段（预览弹窗用）
+* 旧库不需要重扫：列表显示已有的字段，弹窗里补齐其余
+
 ### 五·补、媒体预览的波形
 
 `media/ffmpeg.waveform()` 用 ffmpeg 把整段音频解成 **4 kHz 单声道**（`-t 1800` 封顶），

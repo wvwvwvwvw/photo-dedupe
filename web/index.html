@@ -761,6 +761,16 @@
       <button id="mpClose" class="icon close">✕</button>
     </div>
     <div class="mp-body">
+      <div id="mpInfo" class="mp-info" hidden>
+      <div class="mp-info-head">
+        <b>文件信息</b>
+        <span id="mpInfoBrief" class="mp-info-brief"></span>
+        <button id="mpInfoToggle" class="ghost mini">展开</button>
+        <button id="mpInfoPath" class="ghost mini" title="复制完整路径">复制路径</button>
+      </div>
+      <div id="mpInfoRows" class="mp-info-rows" hidden></div>
+      <div id="mpInfoPathLine" class="mp-info-path" hidden></div>
+    </div>
       <div id="mpWaveBox" class="mp-wave-box" hidden>
         <canvas id="mpWave"></canvas>
         <div class="mp-wave-tip" id="mpWaveTip">点一下波形可以跳转</div>
@@ -771,7 +781,7 @@
       <div id="mpMissing" class="mp-missing" hidden>
         文件读不到，可能已经被移动或删除
       </div>
-      <div id="mpStrip" class="mp-strip"></div>
+    <div id="mpStrip" class="mp-strip"></div>
     </div>
     <div class="bfoot">
       <span class="muted" id="mpFoot"></span>
