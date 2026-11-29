@@ -31,14 +31,27 @@ PATCH_CORR_MIN = 0.96
 
 
 def _patch_corr(pm: np.ndarray, u: np.ndarray, v: np.ndarray) -> np.ndarray:
-    """逐条边算 16x16 灰度指纹的归一化相关系数（向量化）。"""
+    """逐条边算 16x16 灰度指纹的归一化相关系数（向量化）。
+
+    纯色图（纯白截图、纯黑底图、单色图标）的指纹是常数，
+    均值一减就全 0，相关系数没有意义（以前会算成 0 → 这类图永远判不成重复）。
+    这里单独处理：两张都是纯色时，看灰度差 —— 差得少算"像"，差得多算"不像"。
+    """
     a = pm[u].astype(np.float32)
     b = pm[v].astype(np.float32)
-    a -= a.mean(axis=1, keepdims=True)
-    b -= b.mean(axis=1, keepdims=True)
+    ma = a.mean(axis=1, keepdims=True)
+    mb = b.mean(axis=1, keepdims=True)
+    a -= ma
+    b -= mb
     na = np.sqrt((a * a).sum(axis=1)) + 1e-6
     nb = np.sqrt((b * b).sum(axis=1)) + 1e-6
-    return (a * b).sum(axis=1) / (na * nb)
+    corr = (a * b).sum(axis=1) / (na * nb)
+    # 常数指纹：用平均灰度差代替相关系数
+    tiny = (na < 1.0) | (nb < 1.0)
+    if tiny.any():
+        close = np.abs(ma.ravel() - mb.ravel()) <= 8.0
+        corr = np.where(tiny, np.where(close, 1.0, 0.0), corr)
+    return corr
 
 
 def _seed_order(data: dict, u, v, n: int):
@@ -109,6 +122,23 @@ def prepare(data: dict, threshold: int = 10, recall: str = "standard") -> dict:
                 keep = np.ones(len(u), dtype=bool)
                 keep[bad] = False
                 u, v, d = u[keep], v[keep], d[keep]
+
+    # ②.5 完全相同的哈希（一堆一模一样的图标/副本）会把候选对变成 k²：
+    #     3000 张相同图 = 450 万条边，光去重就要 9 秒。这里把它们折叠成
+    #     "每个成员连到组内第一个"，边数从 k² 降到 k，聚类结果不变。
+    if len(u) > 2000:
+        same = ph[u] == ph[v]
+        if same.any() and int(same.sum()) > 1000:
+            _uniq, first_idx, inv = np.unique(ph, return_index=True, return_inverse=True)
+            rep = first_idx[inv]                    # 每个哈希组的"代表"（下标最小的那个）
+            u2 = np.where(same, rep[u], u)          # 相同组内的边：一律连到代表
+            keep = u2 != v
+            u, v, d = u2[keep], v[keep], d[keep]
+            lo = np.minimum(u, v)
+            hi = np.maximum(u, v)
+            key = lo * np.int64(n) + hi
+            _, sel = np.unique(key, return_index=True)
+            u, v, d = lo[sel], hi[sel], d[sel]
 
     # ③ 用“星形聚类”代替连通分量：每个成员都必须和**种子**相似，
     #    这样 A~B~C 不会把 A 和 C 串成一组（这正是“不同图片被分到一组”的根因）。

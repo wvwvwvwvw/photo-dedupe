@@ -1664,6 +1664,11 @@ class App:
                     "" if getattr(engine, "load", 100) >= 100
                     else f"，限速 {engine.load}%")
                 old_pool.shutdown(wait=False, cancel_futures=True)
+                try:                                     # 界面上的引擎名也跟着改
+                    pipeline.INFO.name = engine.name
+                    pipeline.INFO.reason = (pipeline.INFO.reason or "") + f"；{io_note}"
+                except Exception:
+                    pass
             chunk = tuned_chunk
             if getattr(engine, "kind", "cpu") == "gpu":
                 chunk = max(8, chunk)

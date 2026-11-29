@@ -28,10 +28,15 @@ class CpuEngine:
         suffix = "" if self.load >= 100 else f"，限速 {self.load}%"
         self.name = f"CPU ×{self.workers}{suffix}"
         self.pool = ThreadPoolExecutor(max_workers=self.workers, thread_name_prefix="hash")
+        self.digest_cache: dict = {}          # 内容摘要 → 已算好的哈希
 
     def analyze_batch(self, paths, hints: dict | None = None):
         hints = hints or {}
-        futs = [self.pool.submit(analyze_image, p, *hints.get(p, (None, None)))
+        # 同一批里经常出现"内容完全一样的小文件"（图标、表情、截图副本）：
+        # 先算摘要，命中就复制哈希，省掉解码
+        cache = self.digest_cache
+        futs = [self.pool.submit(analyze_image, p,
+                                 *(hints.get(p, (None, None)) + (cache,)))
                 for p in paths]
         out = []
         for p, f in zip(paths, futs):

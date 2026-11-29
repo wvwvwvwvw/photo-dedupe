@@ -246,7 +246,19 @@ def _read_once(path: str, size_hint: int | None = None) -> bytes | None:
         return None
 
 
-def analyze_image(path: str, size: int | None = None, mtime: float | None = None) -> dict:
+# 内容和某张已分析过的图完全一样时，可以复制它的哈希，省掉解码。
+# 典型场景：一堆一模一样的小图标/表情/截图副本。
+_DIGEST_CACHE_CAP = 50000
+
+
+def _reuse_from(cached: dict, path: str, name: str, size: int, mtime: float) -> dict:
+    rec = dict(cached)
+    rec.update(path=path, name=name, size=int(size), mtime=float(mtime))
+    return rec
+
+
+def analyze_image(path: str, size: int | None = None, mtime: float | None = None,
+                  digest_cache: dict | None = None) -> dict:
     """读取一张图，返回哈希、尺寸、清晰度、主色等（CPU 版，Pillow 解码）。
 
     size / mtime 可以由调用方（扫描器遍历时已经拿到）传进来，省掉一次 stat。
@@ -257,6 +269,13 @@ def analyze_image(path: str, size: int | None = None, mtime: float | None = None
         size = int(st.st_size) if size is None else size
         mtime = float(st.st_mtime) if mtime is None else mtime
     raw = _read_once(path, int(size))
+    dig = None
+    if raw is not None:
+        dig = digest_bytes(raw)
+        if digest_cache is not None:
+            hit = digest_cache.get(dig)
+            if hit is not None:
+                return _reuse_from(hit, path, os.path.basename(path), size, mtime)
     src = io.BytesIO(raw) if raw is not None else path
     with Image.open(src) as im:
         fmt = (im.format or os.path.splitext(path)[1].lstrip(".")).upper()
@@ -333,7 +352,10 @@ def analyze_image(path: str, size: int | None = None, mtime: float | None = None
         "ahash": f"{ah:016x}",
         "sharp": round(float(sharp), 3),
         "mr": int(mean[0]), "mg": int(mean[1]), "mb": int(mean[2]),
-        "sha256": digest_bytes(raw) if raw is not None else file_digest(path),
+        "sha256": dig if dig is not None else file_digest(path),
         "patch": patch,
     }
+    if digest_cache is not None and dig is not None and len(digest_cache) < _DIGEST_CACHE_CAP:
+        digest_cache[dig] = {k: v for k, v in rec.items()
+                             if k not in ("path", "name", "size", "mtime")}
     return rec

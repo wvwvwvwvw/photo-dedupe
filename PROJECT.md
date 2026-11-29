@@ -77,6 +77,14 @@ media\
   `CreateFileW(FILE_FLAG_SEQUENTIAL_SCAN)` + `msvcrt.open_osfhandle` 打开；
   解码走 `io.BytesIO`、摘要走 `digest_bytes()` —— **一张图只读一遍**
   （实测读取量 3.70 MB/张 → 3.21 MB/张，并少一次 open + 一次寻道）
+* `scanner.iter_image_files(..., with_stat=True)`：改成 `scandir` 递归遍历，
+  大小/修改时间取自目录项，6.8 万张少 6.8 万次 `os.stat`
+* `hashing.analyze_image(..., digest_cache=)`：同一份内容只解码一次，
+  摘要命中就复制哈希字段（`_DIGEST_CACHE_CAP = 50000`，约 15MB）
+* `grouping._patch_corr`：常数指纹（纯色图）改按平均灰度差判断，
+  之前相关系数恒为 0，纯色重复图永远判不出来
+* `grouping.prepare`：候选边 >2000 且同哈希边 >1000 时折叠"完全相同的团"
+  （k² → k 条边，结果不变）
 * `scanner._run()`：每个根目录的文件按路径排序后再分批；size/mtime 作为 `hints`
   传给引擎，省掉一次 `os.stat`
 * `App._launch()`：按磁盘类型换线程数/批大小 —— SATA HDD 用 4/16、USB 移动硬盘用 2/8

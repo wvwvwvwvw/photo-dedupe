@@ -21,34 +21,63 @@ SKIP_DIRS = {
 }
 
 
-def iter_image_files(root: str, recursive: bool = True, skip: set[str] | None = None):
-    """遍历目录，产出图片的绝对路径。"""
+def iter_image_files(root: str, recursive: bool = True, skip: set[str] | None = None,
+                     with_stat: bool = False):
+    """遍历目录，产出图片路径（with_stat=True 时产出 (path, size, mtime)）。
+
+    用 scandir 而不是 os.walk：目录项里本来就带大小和修改时间，
+    `DirEntry.stat()` 不会再落盘 —— 大量小文件时能省掉几万次 stat。
+    """
     skip = skip or set()
     root = os.path.abspath(root)
+
+    def emit(entry):
+        if with_stat:
+            try:
+                st = entry.stat()
+                return entry.path, int(st.st_size), float(st.st_mtime)
+            except OSError:
+                return None
+        return entry.path
+
     if not recursive:
         try:
             with os.scandir(root) as it:
                 for e in it:
                     try:
                         if e.is_file() and is_image(e.name):
-                            yield e.path
+                            item = emit(e)
+                            if item:
+                                yield item
                     except OSError:
                         continue
         except OSError:
             return
         return
 
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [
-            d for d in dirnames
-            if not d.startswith(".") and d.lower() not in SKIP_DIRS
-            and os.path.abspath(os.path.join(dirpath, d)) not in skip
-        ]
-        for fn in filenames:
-            if fn.startswith("."):
-                continue
-            if is_image(fn):
-                yield os.path.join(dirpath, fn)
+    stack = [root]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for e in it:
+                    name = e.name
+                    if name.startswith("."):
+                        continue
+                    try:
+                        if e.is_dir():
+                            if name.lower() not in SKIP_DIRS and \
+                                    os.path.abspath(e.path) not in skip:
+                                stack.append(e.path)
+                            continue
+                        if e.is_file() and is_image(name):
+                            item = emit(e)
+                            if item:
+                                yield item
+                    except OSError:
+                        continue
+        except OSError:
+            continue
 
 
 def count_images(root: str, limit: int = 200000) -> int:
@@ -226,15 +255,12 @@ class ScanJob(threading.Thread):
                 self._patch_queue(idx, state="error")
                 continue
             files = []
-            for path in iter_image_files(root, task["recursive"], self.skip_dirs):
+            for path, fsize, fmtime in iter_image_files(root, task["recursive"],
+                                                         self.skip_dirs, with_stat=True):
                 if path in seen:
                     continue
                 seen.add(path)
-                try:
-                    st = os.stat(path)
-                except OSError:
-                    continue
-                files.append((path, int(st.st_size), float(st.st_mtime)))
+                files.append((path, fsize, fmtime))
             files.sort(key=lambda x: x[0].lower())      # 目录相邻 → 顺序读
             plan.append({"idx": idx, "root": root, "files": files})
             self._patch_queue(idx, total=len(files))
