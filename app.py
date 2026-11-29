@@ -1668,8 +1668,16 @@ class App:
                 return
         except Exception:                              # noqa: BLE001
             return
+        def _later():
+            # 只有"刚载入存档"会设延迟（首屏分组正在跑，别抢 CPU）；
+            # 平时扫描完是立刻补的。
+            wait = max(0.0, float(getattr(self, "_patch_delay_until", 0)) - time.time())
+            if wait:
+                time.sleep(min(wait, 15.0))
+            self._fill_patches_quiet()
+
         self._patch_thread = threading.Thread(
-            target=self._fill_patches_quiet, daemon=True, name="patch-backfill")
+            target=_later, daemon=True, name="patch-backfill")
         self._patch_thread.start()
 
     def patch_status(self) -> dict:
@@ -2090,6 +2098,8 @@ class App:
         self.store.bump_rev()
         self.invalidate()
         self.clear_caches()
+        # 首屏分组要先跑完，指纹补算晚 6 秒再开（否则 68k 的补算会和分组抢 CPU）
+        self._patch_delay_until = time.time() + 6.0
         # 灰度指纹不进存档，载入后是缺的。**不在载入时开线程狂补**——
         # 68k 张会吃满 CPU 让界面发卡；交给 groups() 里的按需补算（4 线程 + 限速），
         # 用户真去看分组时才慢慢填，且填的过程中结果已经是对的（缺指纹的边直接放行）。

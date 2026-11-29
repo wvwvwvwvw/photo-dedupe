@@ -754,12 +754,12 @@
   }
 
   /* ---------------- 分组 ---------------- */
-  async function loadGroups(append = false) {
+  async function loadGroups(append = false, opts = {}) {
     if (typeof otRefreshCount === "function") otRefreshCount();
     const offset = append ? state.groups.length : 0;
     const qs = new URLSearchParams({
       threshold: state.threshold, min: state.minSize, sort: state.sort,
-      root: state.root, recall: state.recall, limit: 60, offset,
+      root: state.root, recall: opts.recall || state.recall, limit: 60, offset,
     });
     try {
       const busy = setTimeout(() => $('#main').classList.add('busy'), 700);
@@ -1992,7 +1992,14 @@
           toast('大存档不会自动校验文件是否存在，需要的话在存档弹窗点「校验失效文件」', '', 6000);
         }
         await loadRoots();
-        await loadGroups();
+        // 先要"快速档"把列表立刻画出来（0.3 秒级），再用用户设置的那一档重算一次
+        const wantRecall = state.recall;
+        if (wantRecall !== 'fast') {
+          await loadGroups(false, { recall: 'fast' });
+          loadGroups().catch(() => {});
+        } else {
+          await loadGroups();
+        }
         if (M.tab !== 'image') { await mLoadRoots(); await mLoadGroups(); }
       } catch (err) { toast('载入失败：' + esc(err.message), 'err'); }
       return;
