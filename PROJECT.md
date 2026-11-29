@@ -145,7 +145,22 @@ dHash 校验：dhash ≤ 16 或 pHash ≤ 4
 * 没收录的短语保留中文（安全兜底），后端返回的细节文案不翻译
 * 测试：`_test/test_i18n.py` 检查关键短语是否两本字典都覆盖、选择器位置、脚本引入
 
-### 四·补二、批量删除的增量更新
+### 四·补三、载入存档的流程与提速
+
+```
+archive.read()            读 30 MB JSON        0.2s
+store.replace_all()       6.8 万行批量写库      0.5s   ← 关同步 + 先删索引，写完重建
+invalidate() + 预热线程    后台先算 fast 再算 standard
+/api/groups 首次请求       命中预热缓存          1s 左右
+```
+
+* **灰度指纹缺失时的判定**（关键）：以前"两边都有指纹才比"，缺指纹的边直接被丢掉，
+  载入 6.8 万张后组数从 6501 掉到 ~540；现在只对"两边都有指纹且相关系数 <0.96"的边做否决，
+  缺指纹一律放行，补算完自然收敛
+* `_cluster_lock` 单飞：预热线程和界面请求撞车时只算一次（以前会算两遍，每次 ~5 秒）
+* 大存档不再自动 `prune_missing_files()`（6.8 万次 stat 会卡界面），改为弹窗里的手动按钮
+
+### 四·补四、批量删除的增量更新
 
 以前删完要 `loadGroups()` 重拉整页：6.8 万张要几秒，删几百个文件时每批都卡。
 
@@ -172,6 +187,7 @@ dHash 校验：dhash ≤ 16 或 pHash ≤ 4
 ### 五·补〇、媒体列表与文件信息
 
 * 列表行：`名称 + 参数标签 + 所在目录`，参数来自扫描时写进 `meta` 的字段（`_media_row` 直出）
+* 图片卡片同理：格式 / 分辨率 / MP / 大小 / 评分 / 修改时间 / 文件夹（`fmtMP`、`fmtWhen`）
 * 视频 meta：`w/h/vcodec/acodec/bitrate/fps/has_audio`
 * 音频 meta：`codec/bitrate/sr/channels/from_video`
 * 小说 meta：`chapters/words/encoding/title/author`（书名/作者从正文头部猜：`guess_title` / `guess_author`）

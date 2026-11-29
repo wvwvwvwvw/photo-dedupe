@@ -95,16 +95,20 @@ def prepare(data: dict, threshold: int = 10, recall: str = "standard") -> dict:
     pm = data.get("patch")
     if pm is not None and len(u) and pm.shape[1] == 256:
         has = data.get("has_patch")
-        keep = np.ones(len(u), dtype=bool)
+        # 只有**两边都有指纹**的边才能拿指纹判；缺指纹时（刚载入存档、或者
+        # 正在后台补）必须"放行"，否则会把真的重复图全丢掉——这是载入存档后
+        # 分组数量骤降的原因。
         if has is not None:
-            keep &= has[u] & has[v]
-        idx_keep = np.flatnonzero(keep)
-        if len(idx_keep):
-            corr = _patch_corr(pm, u[idx_keep], v[idx_keep])
-            ok = corr >= PATCH_CORR_MIN
-            drop = idx_keep[~ok]
-            keep[drop] = False
-        u, v, d = u[keep], v[keep], d[keep]
+            both = np.flatnonzero(has[u] & has[v])
+        else:
+            both = np.arange(len(u))
+        if both.size:
+            corr = _patch_corr(pm, u[both], v[both])
+            bad = both[corr < PATCH_CORR_MIN]
+            if bad.size:
+                keep = np.ones(len(u), dtype=bool)
+                keep[bad] = False
+                u, v, d = u[keep], v[keep], d[keep]
 
     # ③ 用“星形聚类”代替连通分量：每个成员都必须和**种子**相似，
     #    这样 A~B~C 不会把 A 和 C 串成一组（这正是“不同图片被分到一组”的根因）。

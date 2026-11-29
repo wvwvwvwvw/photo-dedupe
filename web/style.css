@@ -1867,3 +1867,34 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   direction: ltr;
 }
 .mp-info { flex: none; }
+
+/* 图片卡片：参数做成小标签，一行放不下自动折行 */
+.fchips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 5px;
+  margin-top: 4px;
+}
+.fchip {
+  font-size: 10.5px;
+  line-height: 1.5;
+  padding: 0 6px;
+  border-radius: 99px;
+  border: 1px solid var(--line);
+  background: rgba(120, 150, 190, .07);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.fchip b { color: var(--text); font-weight: 600; }
+.fchip.same {
+  border-color: rgba(95, 176, 255, .5);
+  background: rgba(95, 176, 255, .12);
+  color: #9ccbff;
+}
+.fpath {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  cursor: copy;
+  min-width: 0;
+}

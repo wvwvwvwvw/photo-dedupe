@@ -614,6 +614,7 @@ class App:
         self.media_job = None
         self._media_cache: dict = {}
         self._media_lock = threading.RLock()
+        self._cluster_lock = threading.Lock()
         self._check_hash_version()
         threading.Thread(target=self._pump, daemon=True, name="scan-queue").start()
 
@@ -1952,10 +1953,16 @@ class App:
         with self.lock:
             if self._cluster and self._cluster.get("key") == key:
                 return self._cluster["res"]
-        cluster = prepare_cluster(data, threshold, recall)
-        with self.lock:
-            self._cluster = {"key": key, "res": cluster}
-        return cluster
+        # 同一组参数只算一次：载入存档后的后台预热和界面请求会撞在一起，
+        # 不串行化就会算两遍（68k 时每次 ~5 秒）。
+        with self._cluster_lock:
+            with self.lock:
+                if self._cluster and self._cluster.get("key") == key:
+                    return self._cluster["res"]
+            cluster = prepare_cluster(data, threshold, recall)
+            with self.lock:
+                self._cluster = {"key": key, "res": cluster}
+            return cluster
 
     def groups(self, threshold: int, min_size: int, sort: str, root: str,
                limit: int = 60, offset: int = 0, recall: str = "standard") -> dict:
@@ -2067,10 +2074,14 @@ class App:
         with self.lock:
             if self.job is not None and self.job.is_alive():
                 return {"ok": False, "error": "扫描进行中，暂不能载入存档"}
+        t0 = time.time()
         payload = archive.read(self.archive_dir(), aid, scope)
         if not payload:
             return {"ok": False, "error": "存档不存在或已损坏"}
-        self.store.replace_all(payload.get("images") or [], payload.get("roots") or [])
+        t_read = time.time() - t0
+        images = payload.get("images") or []
+        self.store.replace_all(images, payload.get("roots") or [])
+        t_write = time.time() - t0 - t_read
         try:
             self.media.replace_all(payload.get("media") or {})
         except Exception:
@@ -2079,27 +2090,44 @@ class App:
         self.store.bump_rev()
         self.invalidate()
         self.clear_caches()
-        # 存档里不带灰度指纹（BLOB 不进 JSON），载入后后台补一遍，
-        # 否则分组会退回"只看哈希"，精确度会差一些。
+        # 灰度指纹不进存档，载入后是缺的。**不在载入时开线程狂补**——
+        # 68k 张会吃满 CPU 让界面发卡；交给 groups() 里的按需补算（4 线程 + 限速），
+        # 用户真去看分组时才慢慢填，且填的过程中结果已经是对的（缺指纹的边直接放行）。
+        total = len(images)
+        result = {"ok": True, "name": payload.get("name"),
+                  "settings": payload.get("settings") or {}, "images": total,
+                  "missing": 0, "elapsed_ms": int((time.time() - t0) * 1000),
+                  "read_ms": int(t_read * 1000), "write_ms": int(t_write * 1000),
+                  "verifying": False, "pruned": False}
+        # 后台预热：载入完先按当前阈值算一遍分组并缓存住，
+        # 这样界面随后请求 /api/groups 时直接命中（4 秒 → 0.05 秒）。
         try:
-            if dpatches.missing_count(self.store) > 0:
-                threading.Thread(target=self._fill_patches_quiet, daemon=True,
-                                 name="patch-backfill").start()
+            warm_th = int(self.settings.get("threshold") or 10)
         except Exception:
-            pass
-        total = len(payload.get("images") or [])
-        # 存档大了就别同步校验（几十万次 stat 会卡住界面），改成后台跑
-        if total > 20000:
-            self.start_verify()
-            return {"ok": True, "name": payload.get("name"),
-                    "settings": payload.get("settings") or {},
-                    "images": total, "missing": 0, "verifying": True}
-        missing = self.store.prune_missing_files()
-        self.invalidate()
-        self.store.bump_rev()
-        return {"ok": True, "name": payload.get("name"),
-                "settings": payload.get("settings") or {},
-                "images": total - missing, "missing": missing}
+            warm_th = 10
+        threading.Thread(target=self._warm_groups, args=(warm_th,),
+                         daemon=True, name="warm-groups").start()
+
+        # 体积校验：只在存档很小时同步做（大存档几十万次 stat 会卡住界面），
+        # 大存档留给用户在「存档」弹窗里点「校验失效文件」。
+        if total <= 5000:
+            missing = self.store.prune_missing_files()
+            self.invalidate()
+            self.store.bump_rev()
+            result.update(images=total - missing, missing=missing, pruned=True)
+        return result
+
+    def _warm_groups(self, threshold: int):
+        """后台把分组算好写进缓存（载入存档后用）。
+
+        先 "fast"（0.3 秒）再 "standard"（几秒）：界面任何一档请求都能尽快命中。
+        """
+        for recall in ("fast", "standard"):
+            try:
+                self.groups(threshold=threshold, min_size=2, sort="reclaim", root="",
+                            limit=40, recall=recall)
+            except Exception:
+                pass
 
     def archive_merge(self, aid: str, scope: str = "image") -> dict:
         payload = archive.read(self.archive_dir(), aid, scope)

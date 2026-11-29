@@ -86,12 +86,22 @@
     el.className = 'toast ' + kind;
     el.innerHTML = msg;
     host.appendChild(el);
-    setTimeout(() => {
+    el._timer = setTimeout(() => {
       el.style.transition = 'opacity .25s, transform .25s';
       el.style.opacity = '0';
       el.style.transform = 'translateX(14px)';
       setTimeout(() => el.remove(), 260);
     }, ms);
+    return el;
+  }
+
+  /** 提前撤掉某条提示（比如"处理中…"干完了） */
+  function clearToast(el) {
+    if (!el || !el.parentNode) return;
+    clearTimeout(el._timer);
+    el.style.transition = 'opacity .2s';
+    el.style.opacity = '0';
+    setTimeout(() => el.remove(), 220);
   }
 
   async function api(path, opts) {
@@ -973,14 +983,40 @@
         <span class="pick">✓</span>
       </div>
       <figcaption>
-        <div class="fname">${esc(im.name)}</div>
-        <div class="fmeta">${im.w}×${im.h} · ${fmtBytes(im.size)} · 评分 <b>${im.score}</b></div>
-        <div class="fpath" title="${esc(im.path)}">${esc(shortFolder(im))}</div>
+        <div class="fname" title="${esc(im.name)}">${esc(im.name)}</div>
+        <div class="fchips">
+          <span class="fchip">${esc(im.fmt || "?")}</span>
+          <span class="fchip">${im.w}×${im.h}</span>
+          <span class="fchip">${fmtMP(im)}</span>
+          <span class="fchip">${fmtBytes(im.size)}</span>
+          <span class="fchip">评分 <b>${im.score}</b></span>
+          <span class="fchip">${fmtWhen(im.mtime)}</span>
+          ${(!isBest && im.same_as_best) ? '<span class="fchip same">字节完全相同</span>' : ''}
+        </div>
+        <div class="fpath" title="${esc(im.path)}" data-copy="${esc(im.path)}">
+          <span class="m-path-ico">📁</span><span class="m-path-txt">${esc(shortFolder(im))}</span>
+        </div>
       </figcaption>
     </figure>`;
   }
 
   /** 缩略图下面那行路径：显示"根文件夹名\子目录" */
+  /** 2.97 MP 这种写法 */
+  function fmtMP(im) {
+    const pix = Number(im.pix || (Number(im.w || 0) * Number(im.h || 0)));
+    if (!pix) return "-";
+    return (pix / 1e6).toFixed(pix >= 10e6 ? 0 : 1) + " MP";
+  }
+
+  /** unix 时间戳 → 2026-11-29 21:54 */
+  function fmtWhen(ts) {
+    const t = Number(ts || 0);
+    if (!t) return "";
+    const d = new Date(t * 1000);
+    const p = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+
   function shortFolder(im) {
     const root = im.root || '';
     let rel = String(im.path || '');
@@ -1924,7 +1960,16 @@
         if (!yes) return;
       }
       try {
-        const r = await post('/api/archives/load', { id, scope: state.arScope });
+        // 载入期间给个明确的"正在处理"提示（68k 张 1 秒左右，小库瞬间）
+        const t0 = performance.now();
+        const busy = toast('载入中…', '', 60000);
+        let r;
+        try {
+          r = await post('/api/archives/load', { id, scope: state.arScope });
+        } finally {
+          clearToast(busy);
+        }
+        const spent = (performance.now() - t0) / 1000;
         if (!r.ok) { toast(esc(r.error), 'err'); return; }
         if (r.settings) {
           if (r.settings.threshold) { state.threshold = Number(r.settings.threshold); $('#threshold').value = state.threshold; updateRangeFill(); }
@@ -1937,10 +1982,14 @@
         setDirty(false);
         $('#archives').hidden = true;
         const extra = r.missing ? `，其中 ${fmtInt(r.missing)} 个文件已不存在、已清理` : '';
-        toast(`已载入「${esc(r.name)}」，共 ${fmtInt(r.images)} 张${extra}`, r.missing ? '' : 'ok', 5000);
+        const secs = r.elapsed_ms ? (r.elapsed_ms / 1000).toFixed(1) : spent.toFixed(1);
+        toast(`已载入「${esc(r.name)}」，共 ${fmtInt(r.images)} 张${extra}（${secs} 秒）`,
+              r.missing ? '' : 'ok', 5000);
         if (r.verifying) {
           toast('存档较大，正在后台校验失效文件…', '', 3000);
           pollVerify();
+        } else if (r.images > 5000) {
+          toast('大存档不会自动校验文件是否存在，需要的话在存档弹窗点「校验失效文件」', '', 6000);
         }
         await loadRoots();
         await loadGroups();
@@ -2747,7 +2796,7 @@
     if (bindPathCopy.done) return;
     bindPathCopy.done = true;
     document.addEventListener("click", (e) => {
-      const el = e.target.closest(".m-path");
+      const el = e.target.closest(".m-path, .fpath");
       if (!el) return;
       const p = el.dataset.copy || el.textContent || "";
       navigator.clipboard?.writeText(p).then(() => toast("已复制路径", "ok", 1600)).catch(() => {});
