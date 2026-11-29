@@ -1644,9 +1644,27 @@ class App:
     def _launch(self, tasks: list) -> dict:
         # 先估个规模：小批量就别去加载 torch 了
         size_hint = self._quick_count([t["path"] for t in tasks])
-        engine = self.ensure_engine([t["path"] for t in tasks], size_hint=size_hint)
+        roots = [t["path"] for t in tasks]
+        engine = self.ensure_engine(roots, size_hint=size_hint)
+        # 机械硬盘最怕并发随机读：按磁盘类型把线程数和每批文件数压下来
+        from dedupe import storage as _storage
+        io_note = ""
         with self.lock:
-            chunk = getattr(engine, "batch", 0) or 64
+            workers_now = int(getattr(engine, "workers", 0) or 0)
+            base_chunk = getattr(engine, "batch", 0) or 64
+            tuned_w, tuned_chunk, io_note = _storage.tune_for(
+                roots[0] if roots else self.data_dir, workers_now or 8, base_chunk)
+            if workers_now and tuned_w != workers_now and hasattr(engine, "pool"):
+                from concurrent.futures import ThreadPoolExecutor
+                old_pool = engine.pool
+                engine.workers = tuned_w
+                engine.pool = ThreadPoolExecutor(max_workers=tuned_w,
+                                                 thread_name_prefix="hash")
+                engine.name = f"CPU ×{tuned_w}" + (
+                    "" if getattr(engine, "load", 100) >= 100
+                    else f"，限速 {engine.load}%")
+                old_pool.shutdown(wait=False, cancel_futures=True)
+            chunk = tuned_chunk
             if getattr(engine, "kind", "cpu") == "gpu":
                 chunk = max(8, chunk)
             flush_rows = int(self.settings.get("flush_rows") or 500)
@@ -1655,6 +1673,7 @@ class App:
             self._job_key = tuple(sorted(t["path"] for t in tasks))
             self.job = ScanJob(self.store, tasks, engine, skip_dirs=skip,
                                chunk=chunk, flush_rows=flush_rows, flush_secs=flush_secs)
+            self.job.io_note = io_note
             self.job.start()
         self.invalidate()
         return {"ok": True, "tasks": tasks, "engine": engine.name, "queued": False}
@@ -3236,6 +3255,16 @@ def run_selfcheck(as_json: bool = False) -> int:
     print(f"  数据目录    : {DATA}")
     writable = os.access(BASE, os.W_OK)
     print(f"  目录可写    : {'是' if writable else '否 —— 请把程序放到可写的位置'}")
+    # 磁盘：机械盘会自动换成少线程顺序读，这里先说清楚
+    try:
+        from dedupe import storage as _st
+        kind, why = _st.drive_type(BASE)
+        w, c, note = _st.tune_for(BASE, int(os.cpu_count() or 8), 32)
+        icon = {"hdd": "机械硬盘", "ssd": "固态硬盘"}.get(kind, "未知介质")
+        print(f"  磁盘类型    : {icon} {why} → 扫描用 {w} 线程 / 每批 {c} 个")
+    except Exception:
+        pass
+
     # 端口：8765 常被 Hyper-V / WSL 的保留段占掉，这里先说清楚
     if _can_bind("127.0.0.1", 8765):
         print("  默认端口    : 8765 可用")

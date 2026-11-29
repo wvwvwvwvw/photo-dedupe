@@ -29,8 +29,10 @@ class CpuEngine:
         self.name = f"CPU ×{self.workers}{suffix}"
         self.pool = ThreadPoolExecutor(max_workers=self.workers, thread_name_prefix="hash")
 
-    def analyze_batch(self, paths):
-        futs = [self.pool.submit(analyze_image, p) for p in paths]
+    def analyze_batch(self, paths, hints: dict | None = None):
+        hints = hints or {}
+        futs = [self.pool.submit(analyze_image, p, *hints.get(p, (None, None)))
+                for p in paths]
         out = []
         for p, f in zip(paths, futs):
             try:

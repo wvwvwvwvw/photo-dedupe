@@ -801,6 +801,8 @@
       if (s.root) left += ` · ${baseName(s.root)}`;
       if (s.current) left += ` · ${s.current}`;
     }
+    // 机械硬盘会切到"少线程顺序读"，这里显示出来，免得用户以为程序变慢
+    if (s.io_note) left += ` · ${s.io_note}`;
     $('#pText').textContent = left;
     const parts = [];
     if (pct) parts.push(pct + '%');

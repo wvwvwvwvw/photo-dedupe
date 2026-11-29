@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 
 import numpy as np
@@ -193,10 +194,71 @@ def detect_content_box(gray_small: np.ndarray, tol: float = 3.0,
 
 # ---------------------------------------------------------------- 单张分析
 
-def analyze_image(path: str) -> dict:
-    """读取一张图，返回哈希、尺寸、清晰度、主色等（CPU 版，Pillow 解码）。"""
-    st = os.stat(path)
-    with Image.open(path) as im:
+MAX_INMEM = 64 * 1024 * 1024      # 单张最多读进内存 64MB，再大就退回流式
+
+
+def _open_seq(path: str):
+    """Windows 上带 FILE_FLAG_SEQUENTIAL_SCAN 打开文件。
+
+    这个标志告诉系统缓存"我会顺着往下读"，缓存管理器会做更大的预读，
+    机械硬盘上能明显减少磁头来回（SSD 上无害）。失败就退回普通 open。
+    """
+    if os.name != "nt":
+        return open(path, "rb")
+    try:
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        GENERIC_READ = 0x80000000
+        SHARE_ALL = 0x00000001 | 0x00000002 | 0x00000004
+        OPEN_EXISTING = 3
+        FILE_FLAG_SEQUENTIAL_SCAN = 0x08000000
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                    wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD,
+                                    wintypes.HANDLE]
+        k32.CreateFileW.restype = wintypes.HANDLE
+        handle = k32.CreateFileW(path, GENERIC_READ, SHARE_ALL, None,
+                                 OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, None)
+        if handle == wintypes.HANDLE(-1).value or handle is None:
+            return open(path, "rb")
+        fd = msvcrt.open_osfhandle(int(handle), os.O_RDONLY | os.O_BINARY)
+        return os.fdopen(fd, "rb", buffering=0)
+    except Exception:                                  # noqa: BLE001
+        return open(path, "rb")
+
+
+def _read_once(path: str, size_hint: int | None = None) -> bytes | None:
+    """整块读进内存（机械硬盘上这是关键：少一次 open + 少一次随机寻道）。
+
+    读取失败（权限/文件被删）返回 None，调用方退回原来的按需读取。
+    """
+    try:
+        if size_hint is None:
+            size_hint = os.path.getsize(path)
+        if size_hint > MAX_INMEM:
+            return None
+        with _open_seq(path) as f:
+            buf = f.read()
+        return buf if buf else None
+    except OSError:
+        return None
+
+
+def analyze_image(path: str, size: int | None = None, mtime: float | None = None) -> dict:
+    """读取一张图，返回哈希、尺寸、清晰度、主色等（CPU 版，Pillow 解码）。
+
+    size / mtime 可以由调用方（扫描器遍历时已经拿到）传进来，省掉一次 stat。
+    整张图只读一遍：解码和内容摘要共用同一份内存，机械硬盘上等于把 I/O 砍一半。
+    """
+    if size is None or mtime is None:
+        st = os.stat(path)
+        size = int(st.st_size) if size is None else size
+        mtime = float(st.st_mtime) if mtime is None else mtime
+    raw = _read_once(path, int(size))
+    src = io.BytesIO(raw) if raw is not None else path
+    with Image.open(src) as im:
         fmt = (im.format or os.path.splitext(path)[1].lstrip(".")).upper()
         w, h = im.size          # 原始尺寸要在 draft 之前记下来
         im.seek(0)  # 动图只取第一帧
@@ -258,8 +320,8 @@ def analyze_image(path: str) -> dict:
     rec = {
         "path": path,
         "name": os.path.basename(path),
-        "size": int(st.st_size),
-        "mtime": float(st.st_mtime),
+        "size": int(size),
+        "mtime": float(mtime),
         "w": int(w),
         "h": int(h),
         "fmt": str(fmt),
@@ -271,7 +333,7 @@ def analyze_image(path: str) -> dict:
         "ahash": f"{ah:016x}",
         "sharp": round(float(sharp), 3),
         "mr": int(mean[0]), "mg": int(mean[1]), "mb": int(mean[2]),
-        "sha256": file_digest(path),
+        "sha256": digest_bytes(raw) if raw is not None else file_digest(path),
         "patch": patch,
     }
     return rec

@@ -77,6 +77,7 @@ class ScanJob(threading.Thread):
         # 落库节奏：攒够多少张或过了多少秒才提交一次事务（减少写盘）
         self.flush_rows = max(1, int(flush_rows))
         self.flush_secs = max(0.5, float(flush_secs))
+        self.io_note = ""              # 例如"机械硬盘 … → 2 线程顺序读"
         self._buf: list[dict] = []
         self._writes = 0
         self._last_flush = time.time()
@@ -111,6 +112,8 @@ class ScanJob(threading.Thread):
         s["elapsed"] = round(time.time() - self._t0, 1)
         s["rate"] = round(s["done"] / max(0.001, s["elapsed"]), 1)
         s["running"] = self.is_alive()
+        if self.io_note:
+            s["io_note"] = self.io_note
         return s
 
     def _set(self, **kw):
@@ -232,6 +235,7 @@ class ScanJob(threading.Thread):
                 except OSError:
                     continue
                 files.append((path, int(st.st_size), float(st.st_mtime)))
+            files.sort(key=lambda x: x[0].lower())      # 目录相邻 → 顺序读
             plan.append({"idx": idx, "root": root, "files": files})
             self._patch_queue(idx, total=len(files))
             with self._lock:
@@ -289,8 +293,15 @@ class ScanJob(threading.Thread):
                     break
                 batch = pending[i:i + step]
                 paths = [b[0] for b in batch]
+                hints = {b[0]: (b[1], b[2]) for b in batch}
                 try:
-                    recs = self.engine.analyze_batch(paths)
+                    # 部分引擎支持 (path, size, mtime) 三元组，省一次 stat
+                    recs = self.engine.analyze_batch(paths, hints=hints)
+                except TypeError:
+                    try:
+                        recs = self.engine.analyze_batch(paths)
+                    except Exception as exc:
+                        recs = [{"path": q, "error": str(exc)} for q in paths]
                 except Exception as exc:
                     recs = [{"path": q, "error": str(exc)} for q in paths]
 
