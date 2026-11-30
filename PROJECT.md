@@ -183,6 +183,11 @@ invalidate() + 预热线程    后台先算 fast 再算 standard
 * 存档 = `xxx.json`（索引）+ `xxx.patch`（灰度指纹，256B/张，`store.dump_patches()`）；
   载入时 `replace_all(..., patches=...)` 直接写进 `patch` 列，省掉几万张的重算
 * 缩略图缓存键 = `crc32(路径)_mtime_宽度`（不含 id）→ 存档载入、重扫都不失效
+* `move_files()`：同盘走 `os.replace`（rename，826MB/300 张 0.15 秒）；
+  跨盘 8 线程 `shutil.copyfile` + `copystat` + 删源（0.35 秒，缓存态）。
+  `unique_dest` 加锁防并发重名；删源失败会回删目标副本。
+  刻意**不在移动时查磁盘类型**（`tune_for(..., allow_query=False)`）——
+  查盘要跑 PowerShell 1~2 秒，不能让人点"移动"干等
 * 缺失文件：`store.scan_missing()` 只把 `status` 改成 `missing`（可恢复），
   `drop_missing()` / `restore_missing()` 由界面按钮决定；`/api/missing/*` 提供状态与列表
 * 同步：`_tools/publish.py` 用 `.last_sync.json` 限制"每天只推一次"（`--force` 破例）

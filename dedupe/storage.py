@@ -70,14 +70,20 @@ def drive_of(path: str) -> str:
     return drive.upper()
 
 
-def drive_type(path: str) -> tuple[str, str]:
-    """返回 (kind, 说明)。kind ∈ hdd / ssd / unknown。"""
+def drive_type(path: str, allow_query: bool = True) -> tuple[str, str]:
+    """返回 (kind, 说明)。kind ∈ hdd / ssd / unknown。
+
+    allow_query=False 时只查进程内缓存，绝不跑 PowerShell
+    （查询本身要 1~2 秒，不该让"移动文件"这种操作等它）。
+    """
     drive = drive_of(path)
     if not drive:
         return "unknown", "网络路径"
     with _LOCK:
         if drive in _CACHE:
             return _CACHE[drive]
+    if not allow_query:
+        return "unknown", "未查询（用默认并发）"
     info = _query_disk_map().get(drive) or {}
     media = (info.get("Media") or "").lower()
     bus = (info.get("Bus") or "").lower()
@@ -99,13 +105,14 @@ def drive_type(path: str) -> tuple[str, str]:
     return kind, why
 
 
-def tune_for(path: str, workers: int, chunk: int) -> tuple[int, int, str]:
+def tune_for(path: str, workers: int, chunk: int,
+             allow_query: bool = True) -> tuple[int, int, str]:
     """按磁盘类型给 (线程数, 每批文件数, 说明)。
 
     机械盘：2 线程、每批 8 个 —— 少并发、少寻道；
     固态盘/未知：维持原来的线程数，批次不放大（内存友好）。
     """
-    kind, why = drive_type(path)
+    kind, why = drive_type(path, allow_query=allow_query)
     if kind == "hdd":
         # 实测（ST2000LM007 2.5" SATA）：4 线程顺序读最快，
         # 2 线程反而慢（JPEG 解码也占 CPU）；USB 移动硬盘才压到 2。
